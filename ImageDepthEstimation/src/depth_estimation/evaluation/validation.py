@@ -37,7 +37,8 @@ def validate(model, validation_loader, device):
     with torch.no_grad():
         for sample in validation_loader:
             image = sample["img"].to(device)
-            depth = sample["depth_interp"].to(device)
+            depth_key = "depth_interp" if "depth_interp" in sample else "depth"
+            depth = sample[depth_key].to(device)
             output = model(image)
 
             if output.shape[-2:] != depth.shape[-2:]:

@@ -17,15 +17,24 @@ def load_zip_to_memory(zip_file):
     with ZipFile(zip_file) as input_zip:
         data = {name: input_zip.read(name) for name in input_zip.namelist()}
 
-    nyu2_train = _read_split(data, "test_nyu_dataset/nyu_data/data/nyu2_train.csv")
-    nyu2_test = _read_split(data, "test_nyu_dataset/nyu_data/data/nyu2_test.csv")
+    nyu2_train = _read_split(data, "train")
+    nyu2_test = _read_split(data, "test")
     return data, shuffle(nyu2_train, random_state=0), nyu2_test
 
 
-def _read_split(data, csv_path):
+def _read_split(data, split):
+    # The CSVs list paths relative to the folder that contains data/, which may
+    # be the zip root (Kaggle/DenseDepth layout) or a nested folder.
+    suffix = f"data/nyu2_{split}.csv"
+    matches = [name for name in data if name.endswith(suffix)]
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one {suffix} in the NYU zip, found {len(matches)}")
+    csv_path = matches[0]
+    prefix = csv_path[: -len(suffix)]
+
     rows = data[csv_path].decode("utf-8").splitlines()
     parsed = [[item.strip() for item in row.split(",")] for row in rows if row]
-    return [["test_nyu_dataset/nyu_data/" + item for item in row] for row in parsed]
+    return [[prefix + item for item in row] for row in parsed]
 
 
 class RandomHorizontalFlip:
@@ -95,7 +104,7 @@ class ToTensor:
         else:
             depth = self.to_tensor(depth).float()
 
-        return {"image": image, "depth": depth}
+        return {"img": image, "depth": depth}
 
     @staticmethod
     def to_tensor(pic):
@@ -107,9 +116,9 @@ class ToTensor:
             return img.float().div(255)
 
         if pic.mode == "I":
-            img = torch.from_numpy(np.array(pic, np.int32, copy=False))
+            img = torch.from_numpy(np.asarray(pic, dtype=np.int32))
         elif pic.mode == "I;16":
-            img = torch.from_numpy(np.array(pic, np.int16, copy=False))
+            img = torch.from_numpy(np.asarray(pic, dtype=np.int32))
         else:
             img = torch.ByteTensor(torch.ByteStorage.from_buffer(pic.tobytes()))
 
@@ -131,10 +140,10 @@ def get_no_transform(is_test=True, normalization="meters"):
     return transforms.Compose([ToTensor(is_test=is_test, normalization=normalization)])
 
 
-def get_default_train_transform(normalization="meters"):
+def get_default_train_transform(normalization="meters", channel_permutation_p=0.25):
     return transforms.Compose([
         RandomHorizontalFlip(),
-        RandomChannelPermutation(0.5),
+        RandomChannelPermutation(channel_permutation_p),
         ToTensor(normalization=normalization),
     ])
 
@@ -149,14 +158,16 @@ def split_train_loader(train_loader, val_percentage=0.1):
     return train_loader_new, val_loader
 
 
-def get_training_testing_data(batch_size, config_path="configs/default.ini"):
+def get_training_testing_data(batch_size, config_path="configs/default.ini", zip_path=None):
     config = configparser.ConfigParser()
     config.read(config_path)
-    zip_path = Path(config.get("dataset", "test_nyu_dataset_dir"))
+    zip_path = Path(zip_path or config.get("dataset", "nyu_dataset_dir", fallback="../Datasets/nyu_data.zip"))
     normalization = config.get("dataset", "normalization", fallback="meters")
+    channel_permutation_p = config.getfloat("dataset", "channel_permutation_p", fallback=0.25)
 
     data, nyu2_train, nyu2_test = load_zip_to_memory(zip_path)
-    train_dataset = DepthDatasetMemory(data, nyu2_train, transform=get_default_train_transform(normalization))
+    train_transform = get_default_train_transform(normalization, channel_permutation_p)
+    train_dataset = DepthDatasetMemory(data, nyu2_train, transform=train_transform)
     test_dataset = DepthDatasetMemory(data, nyu2_test, transform=get_no_transform(normalization=normalization))
     return DataLoader(train_dataset, batch_size, shuffle=True), DataLoader(test_dataset, batch_size, shuffle=False)
 

@@ -12,6 +12,7 @@ import torch.nn.functional as F
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
+from depth_estimation.data import nyu
 from depth_estimation.data.kitti import get_data, split_train_loader
 from depth_estimation.evaluation.validation import validate
 from depth_estimation.models import PTModel
@@ -26,7 +27,11 @@ def is_port_in_use(port):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train DenseNet-169 monocular depth estimation on KITTI.")
+    parser = argparse.ArgumentParser(description="Train DenseNet-169 monocular depth estimation on KITTI or NYU Depth V2.")
+    parser.add_argument("--dataset", default="kitti", choices=["kitti", "nyu"], help="Dataset to train on.")
+    parser.add_argument("--depth-loss", default="berhu", choices=["berhu", "l1"], help="Pixelwise depth penalty.")
+    parser.add_argument("--min-lr", default=1e-6, type=float, help="Minimum learning rate of the cosine schedule.")
+    parser.add_argument("--nyu-zip", default=None, type=Path, help="NYU zip path; overrides nyu_dataset_dir in the config.")
     parser.add_argument("--epochs", default=15, type=int, help="Number of epochs.")
     parser.add_argument("--lr", "--learning-rate", default=0.0001, type=float, help="Initial learning rate.")
     parser.add_argument("--bs", "--batch-size", default=4, type=int, help="Batch size.")
@@ -61,13 +66,18 @@ def main():
     model.to(device)
 
     optimizer = torch.optim.Adam(model.parameters(), args.lr)
-    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
+    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=args.min_lr)
 
-    data_loader = get_data(batch_size=args.bs, mode="train", dataset_root=args.dataset_root, num_workers=args.num_workers)
+    if args.dataset == "kitti":
+        data_loader = get_data(batch_size=args.bs, mode="train", dataset_root=args.dataset_root, num_workers=args.num_workers)
+        target_key = "depth_interp"
+    else:
+        data_loader, _ = nyu.get_training_testing_data(args.bs, config_path=args.config, zip_path=args.nyu_zip)
+        target_key = "depth"
     train_loader, validation_loader = split_train_loader(data_loader, val_ratio=args.val_ratio)
 
     l1_criterion = nn.L1Loss()
-    berhu = BerHuLoss()
+    depth_criterion = BerHuLoss() if args.depth_loss == "berhu" else nn.L1Loss()
     ssim_val_range = config.getfloat("variables", "ssim_val_range", fallback=80.0)
     depth_weight = config.getfloat("variables", "l_depth_lambda", fallback=0.1)
     gradient_weight = config.getfloat("variables", "l_grad_lambda", fallback=1.0)
@@ -97,13 +107,13 @@ def main():
         for index, sample in enumerate(train_loader):
             optimizer.zero_grad()
             image = sample["img"].to(device)
-            depth = sample["depth_interp"].to(device, non_blocking=True)
+            depth = sample[target_key].to(device, non_blocking=True)
             output = model(image)
 
             if output.shape[-2:] != depth.shape[-2:]:
                 output = F.interpolate(output, size=depth.shape[-2:], mode="bilinear", align_corners=False)
 
-            l_depth = berhu(output, depth)
+            l_depth = depth_criterion(output, depth)
             l_ssim = torch.clamp((1 - ssim(output, depth, val_range=ssim_val_range)) * 0.5, 0, 1)
 
             pred_dx = gradient_x(output)

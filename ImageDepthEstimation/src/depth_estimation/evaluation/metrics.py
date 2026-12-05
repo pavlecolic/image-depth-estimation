@@ -5,6 +5,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from depth_estimation.data import nyu
 from depth_estimation.data.kitti import get_testing_data
 from depth_estimation.evaluation.validation import compute_depth_metrics
 from depth_estimation.models import PTModel
@@ -41,8 +42,11 @@ def evaluate_model(model, test_loader, device):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Evaluate a trained depth-estimation checkpoint on KITTI.")
+    parser = argparse.ArgumentParser(description="Evaluate a trained depth-estimation checkpoint on KITTI or NYU Depth V2.")
     parser.add_argument("--checkpoint", required=True, type=Path, help="Path to a .pth.tar checkpoint.")
+    parser.add_argument("--dataset", default="kitti", choices=["kitti", "nyu"], help="Test set to evaluate on.")
+    parser.add_argument("--config", default=Path("configs/default.ini"), type=Path, help="Config file with the NYU zip path.")
+    parser.add_argument("--nyu-zip", default=None, type=Path, help="NYU zip path; overrides nyu_dataset_dir in the config.")
     parser.add_argument("--dataset-root", default="../Datasets/kitti_kaggle", type=Path, help="KITTI root with train and test folders.")
     return parser.parse_args()
 
@@ -51,7 +55,10 @@ def main():
     args = parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_checkpoint(args.checkpoint, device)
-    test_loader = get_testing_data(args.dataset_root)
+    if args.dataset == "kitti":
+        test_loader = get_testing_data(args.dataset_root)
+    else:
+        _, test_loader = nyu.get_training_testing_data(1, config_path=args.config, zip_path=args.nyu_zip)
     metrics = evaluate_model(model, test_loader, device)
     for key, value in metrics.items():
         print(f"{key}: {value:.4f}")
